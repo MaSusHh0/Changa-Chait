@@ -20,6 +20,47 @@ canvas{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-h
 #box input{width:100%;box-sizing:border-box;font:inherit;padding:9px;border-radius:8px;border:0}
 #note{font-size:13px;line-height:1.4;color:#c5d0ea;margin:6px 0 14px;min-height:2.8em}
 #done{width:100%}
+.page{position:fixed;inset:0;z-index:2;background:linear-gradient(#1d2b52,#131d3a);color:#fff;display:flex;justify-content:center}
+.page[hidden]{display:none}
+.col{width:min(100%,400px);box-sizing:border-box;display:flex;flex-direction:column;min-height:0;
+  padding:calc(12px + env(safe-area-inset-top)) 18px calc(12px + env(safe-area-inset-bottom))}
+.page header{position:relative;text-align:center}
+.page h2{margin:6px 0 14px;font-size:21px;color:#ffd023}
+.page button{font:600 14px system-ui,sans-serif;border:0;border-radius:99px;background:rgba(255,255,255,.1);color:#fff;padding:8px 14px}
+#close{position:absolute;left:0;top:2px;width:36px;height:36px;padding:0 0 4px;font-size:26px}
+#tabs{display:flex;gap:8px;justify-content:center}
+#tabs button{min-width:104px}
+#tabs button[aria-pressed=true]{background:#ffd023;color:#2a1410}
+#podium{display:flex;align-items:flex-end;justify-content:center;gap:8px;margin:18px 0 12px}
+.step{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center}
+.float canvas{display:block}
+.float{animation:float 2.4s ease-in-out infinite}
+.float.lit canvas{animation:glow 2.4s ease-in-out infinite;animation-delay:inherit}
+@keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-6px)}}
+@keyframes glow{0%,100%{filter:drop-shadow(0 0 1px var(--glow))}50%{filter:drop-shadow(0 0 4px var(--glow))}}
+@media (prefers-reduced-motion:reduce){.float,.float.lit canvas{animation:none}.float.lit canvas{filter:drop-shadow(0 0 2px var(--glow))}}
+.step .who{max-width:100%;margin:6px 0;font-size:14px;font-weight:600;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.step.me .who{color:#ffd023}
+.block{width:100%;box-sizing:border-box;border-radius:12px 12px 0 0;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#2a1410}
+.block b{font-size:24px}
+.block small{font-weight:700;opacity:.7}
+#list{list-style:none;margin:0;padding:0;flex:1;min-height:0;overflow-y:auto}
+#list li{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:12px;background:rgba(255,255,255,.06);margin-bottom:6px}
+#list li.me{background:rgba(255,208,35,.2)}
+#list .rank{width:24px;flex:none;color:#c5d0ea;font-weight:700}
+#list .who{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#list .pts{font-weight:800}
+#list li.empty{justify-content:center;background:none;color:#c5d0ea}
+.small{font-size:12px;line-height:1.4;color:#9fabc9;margin:10px 0 0;text-align:center}
+#welcome{position:fixed;inset:0;z-index:3;display:flex;justify-content:center;align-items:flex-start;padding-top:16vh;background:rgba(8,14,32,.6)}
+#welcome[hidden]{display:none}
+#welcome .card{width:min(82%,300px);height:max-content;box-sizing:border-box;background:#1a2745;color:#fff;border-radius:16px;padding:20px;text-align:center}
+#welcome h2{margin:0;font-size:22px;color:#ffd023}
+#welcome p{margin:8px 0 14px;font-size:14px;color:#c5d0ea}
+#welcome input,#welcome button{width:100%;box-sizing:border-box;font:600 16px system-ui,sans-serif;border:0;border-radius:99px;padding:11px 16px;text-align:center}
+#welcome button{margin-top:10px;cursor:pointer}
+#start{background:#ffd023;color:#2a1410}
+#skip{background:rgba(255,255,255,.1);color:#fff}
 </style>
 </head>
 <body>
@@ -32,6 +73,20 @@ canvas{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-h
   <input id="name" maxlength="14" placeholder="Your name" aria-label="Your name" autocomplete="off">
   <p id="note"></p>
   <button id="done" type="button">Done</button>
+</div></div>
+<div id="welcome" hidden><form class="card" role="dialog" aria-label="Choose a username">
+  <h2>Welcome!</h2>
+  <p>Pick a username for the high score board.</p>
+  <input id="newName" maxlength="14" placeholder="Username" aria-label="Username" autocomplete="off" enterkeyhint="done">
+  <button id="start" type="submit">Start</button>
+  <button id="skip" type="button">Skip</button>
+</form></div>
+<div id="scores" class="page" hidden role="dialog" aria-label="High scores"><div class="col">
+  <header><button id="close" type="button" aria-label="Back">&#8249;</button><h2>High Score</h2></header>
+  <div id="tabs"><button id="tabSide" type="button">Side</button><button id="tabUp" type="button">Vertical</button></div>
+  <div id="podium"></div>
+  <ol id="list"></ol>
+  <p class="small">Scores are saved on this device only. To add another player, change the name in Settings.</p>
 </div></div>
 <script>
 const W=360,H=640,GROUND=570,PW=62,KX=96;
@@ -81,13 +136,76 @@ const buzz=ms=>{if(vibrate&&canBuzz)try{navigator.vibrate(ms)}catch(e){}};
 function showSettings(){
   for(const [id,on] of[['snd',!muted],['vib',vibrate&&canBuzz]]){const b=el(id);b.textContent=on?'On':'Off';b.setAttribute('aria-pressed',on)}
   el('vib').disabled=!canBuzz;
-  el('note').textContent=(canBuzz?'':'This phone or browser does not support vibration. ')+'Your name is saved on this device only.';
+  el('note').textContent=(canBuzz?'':'This phone or browser does not support vibration. ')+'Scores are kept under this name, on this device only.';
 }
-function openSettings(){if(state==='play')state='paused';el('name').value=player;showSettings();el('panel').hidden=false}
+/* every player's best score in each mode, kept on this device under their name */
+const who=()=>player||'Player';
+const board={side:Object.create(null),up:Object.create(null)};
+let stored=null;try{stored=JSON.parse(localStorage.getItem('kiteBoard'))}catch(e){}
+if(stored){Object.assign(board.side,stored.side);Object.assign(board.up,stored.up)}
+const saveBoard=()=>save('kiteBoard',JSON.stringify(board));
+let nameBefore='';
+function openSettings(){nameBefore=player;if(state==='play')state='paused';el('name').value=player;showSettings();el('panel').hidden=false}
 el('snd').onclick=()=>{muted=!muted;save('kiteMute',muted?'1':'0');showSettings()};
 el('vib').onclick=()=>{vibrate=!vibrate;save('kiteVibe',vibrate?'1':'0');showSettings();buzz(60)};
 el('name').oninput=e=>{player=e.target.value.trim().replace(/\s+/g,' ');save('kiteName',player)};
-el('done').onclick=()=>{el('panel').hidden=true};
+function closeSettings(){
+  if(!player&&nameBefore){player=nameBefore;save('kiteName',player)} // a blank box keeps the old name
+  // the first time a name is given, the scores made without one move to it
+  if(!nameBefore&&player)for(const b of[board.side,board.up])if('Player' in b){b[player]=Math.max(b[player]||0,b.Player);delete b.Player}
+  saveBoard();loadBest();el('panel').hidden=true;
+}
+el('done').onclick=closeSettings;
+// name, podium colour, paler lower half, tail fin
+const MEDALS=[['gold','#ffd023','#fff0a8','#c98f00'],['silver','#c4cedd','#f6f9ff','#7f8ca3'],['bronze','#cd7f43','#efbd8f','#8a4a22']]
+  .map(([name,colour,pale,fin])=>({name,colour,fin,paint(){box(-24,-22,48,22,colour);box(-24,0,48,22,pale)}}));
+let medalKites=[]; // {canvas, medal, width, height, place}
+function medalCanvas(into,medal,place){
+  const c=document.createElement('canvas'),w=place?64:84,h=place?72:94,d=Math.min(devicePixelRatio||1,3);
+  c.width=w*d;c.height=h*d;c.style.width=w+'px';c.style.height=h+'px';c.setAttribute('role','img');c.setAttribute('aria-label',medal.name+' kite');
+  into.appendChild(c);medalKites.push({c,medal,w,h,d,place});
+}
+function drawMedals(){
+  for(const {c,medal,w,h,d,place} of medalKites){
+    const was=g;g=c.getContext('2d');g.setTransform(d,0,0,d,0,0);g.clearRect(0,0,w,h);
+    const t=time+place*.7,s=w/60,cx=w/2,cy=h*.38;
+    // a short streamer waving under the tail
+    g.lineCap='round';const tail=[];
+    for(let i=0;i<=12;i++)tail.push([cx-s*7-i*s*1.1+Math.sin(t*5-i*.55)*i*.28*s,cy+s*17+i*s*1.5]);
+    line(tail,medal.colour,2*s);
+    g.translate(cx,cy);g.rotate(.3+Math.sin(t*1.6)*.05);g.scale(s,s);
+    paperKite(medal,1.1,t*14,1.8,.3,{x:-1,y:0});
+    g=was;
+  }
+}
+let tab='side';
+function showScores(){
+  for(const [id,m] of[['tabSide','side'],['tabUp','up']])el(id).setAttribute('aria-pressed',tab===m);
+  const list=el('list'),podium=el('podium'),rows=Object.entries(board[tab]).sort((a,b)=>b[1]-a[1]);
+  list.textContent='';podium.textContent='';medalKites=[];
+  const make=(tag,cls,text,into)=>{const n=document.createElement(tag);n.className=cls;n.textContent=text;into.appendChild(n);return n};
+  // second place stands on the left, the winner in the middle, third on the right
+  for(const i of[1,0,2]){
+    const [name,pts]=rows[i]||['—',null],medal=MEDALS[i],colour=medal.colour;
+    const step=make('div','step'+(i?'':' first')+(rows[i]&&name===who()?' me':''),'',podium);
+    const icon=make('div','float'+(rows[i]?' lit':''),'',step);icon.style.setProperty('--glow',colour+'80');icon.style.animationDelay=-i*.8+'s';
+    if(!rows[i])icon.style.opacity=.35;
+    medalCanvas(icon,medal,i);
+    make('span','who',name,step);
+    const block=make('div','block','',step);block.style.background=colour;block.style.height=[108,82,64][i]+'px';
+    make('b','',i+1,block);make('small','',pts===null?'':pts,block);
+  }
+  if(!rows.length)make('li','empty','No scores yet. Go fly!',list);
+  rows.slice(3).forEach(([name,pts],i)=>{
+    const li=make('li',name===who()?'me':'','',list);
+    make('span','rank',i+4,li);make('span','who',name,li);make('span','pts',pts,li);
+  });
+}
+function openScores(){tab=mode;showScores();el('scores').hidden=false;drawMedals()}
+el('tabSide').onclick=()=>{tab='side';showScores()};
+el('tabUp').onclick=()=>{tab='up';showScores()};
+el('close').onclick=()=>{el('scores').hidden=true};
+const covered=()=>['panel','scores','welcome'].some(id=>!el(id).hidden);
 /* two ways to fly: 'side' (tap to lift) and 'up' (climb, tap to switch left and right) */
 let mode='side';
 try{if(localStorage.getItem('kiteMode')==='up')mode='up'}catch(e){}
@@ -99,15 +217,43 @@ const SWING=3.3,swingSpeed=t=>50+85*Math.abs(Math.cos(t*SWING)),rock=t=>Math.cos
 let fallT=0,sideSway=0,loose=[],popup=null;
 let resting=false,ux=180,uy=HOLD,uvx=0,uvy=0,heading=1,alt=0,nextAt=0,things=[],launchAt=0;
 let bestUp=0;try{bestUp=+localStorage.getItem('kiteBestUp')||0}catch(e){}
+if(!stored){if(best)board.side[who()]=best;if(bestUp)board.up[who()]=bestUp;saveBoard()} // keep scores from before the board
+function loadBest(){best=board.side[who()]||0;bestUp=board.up[who()]||0}
+loadBest();
 const topScore=()=>up()?bestUp:best;
+/* first visit: ask for a username; skipping (or leaving it blank) gives a random guest name */
+function join(name){
+  player=name.trim().replace(/\s+/g,' ')||'Guest'+Math.floor(1000+Math.random()*9000);
+  save('kiteName',player);
+  for(const b of[board.side,board.up])if('Player' in b){b[player]=Math.max(b[player]||0,b.Player);delete b.Player}
+  saveBoard();loadBest();el('newName').blur();el('welcome').hidden=true;
+}
+el('welcome').onsubmit=e=>{e.preventDefault();join(el('newName').value)};
+el('skip').onclick=()=>join('');
+if(!player)el('welcome').hidden=false;
 function setMode(m){mode=m;save('kiteMode',m);resetClimb();rope=null;tilt=0}
 function resetClimb(){ux=180;uy=HOLD;uvx=uvy=0;heading=Math.random()<.5?-1:1;alt=0;nextAt=260;things=[];landAt=0;resting=false;loose=[];popup=null;fallT=0;sideSway=0}
 const desktop=!!(window.matchMedia&&matchMedia('(hover: hover) and (pointer: fine)').matches);
 function reset(){resetClimb();tod=tod<0?Math.floor(Math.random()*TIMES.length):(tod+1+Math.floor(Math.random()*(TIMES.length-1)))%TIMES.length;kiteNo=(kiteNo+1)%5;save('kiteNo',kiteNo);state='ready';y=290;vy=0;pillars=[];score=0;trail=[];landAt=0;sideSway=0;rope=null}
 reset();
 
+/* menu: 'home' (play, settings, high score), 'modes' (side or vertical), or null once a mode is chosen */
+let menu='home';
+function pick(m){setMode(m);menu=null}
+function goHome(){reset();menu='home'}
+function buttons(){
+  const big=(label,i,act,on)=>({label,x:112,y:250+i*48,w:136,h:36,act,on});
+  if(state==='ready'&&menu==='home')return [big('Play',0,()=>{menu='modes'},true),big('Settings',1,openSettings),big('High Score',2,openScores)];
+  if(state==='ready'&&menu==='modes')return [big('Side',0,()=>pick('side'),!up()),big('Vertical',1,()=>pick('up'),up()),big('Back',2,()=>{menu='home'})];
+  const small=(x,y)=>({label:'Menu',x,y,w:80,h:30,act:goHome});
+  if(state==='ready')return [small(12,12)];
+  if(state==='paused')return [small(140,340)];
+  if(state==='over'&&time-overAt>1.8)return [small(140,396)];
+  return [];
+}
 function flap(){
-  if(!el('panel').hidden)return;
+  if(covered())return;
+  if(state==='ready'&&menu){if(menu==='home')menu='modes';else pick(mode);return}
   if(state==='over'){if(time-overAt>1.8)reset();return}
   if(state==='paused'){state='play';return}
   if(up()){
@@ -121,11 +267,14 @@ cv.addEventListener('pointerdown',e=>{
   e.preventDefault();
   window.focus(); // so the keys work after a click
   const r=cv.getBoundingClientRect(),x=(e.clientX-r.left)*W/r.width,py=(e.clientY-r.top)*H/r.height;
-  if(state!=='play'&&x>W-60&&py<60){openSettings();return}
-  if(state==='ready'&&py>=224&&py<=262&&x>=60&&x<=300){setMode(x<180?'side':'up');return}
+  if(covered())return;
+  const hit=buttons().find(b=>x>=b.x&&x<=b.x+b.w&&py>=b.y&&py<=b.y+b.h);
+  if(hit){tone(440,660,.08);hit.act();return}
+  if(state==='ready'&&menu)return;
   flap();
 });
-addEventListener('keydown',e=>{if(!el('panel').hidden){if(e.code==='Escape')el('panel').hidden=true;return}
+addEventListener('keydown',e=>{if(!el('welcome').hidden){if(e.code==='Escape')join('');return}
+  if(covered()){if(e.code==='Escape'){if(!el('panel').hidden)closeSettings();el('scores').hidden=true}return}
   // computers: space is the only game key, in both modes
   if(e.code!=='Space')return;
   e.preventDefault();
@@ -136,8 +285,9 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden&&state==='p
 function die(){
   buzz([90,50,140]);
   state='over';overAt=time;tone(220,60,.4,'sawtooth');
-  if(up()){uvy=-60;if(score>bestUp){bestUp=score;save('kiteBestUp',bestUp)}}
-  else if(score>best){best=score;save('kiteBest',best)}
+  if(up())uvy=-60;
+  const b=board[mode];
+  if(score>0&&!(b[who()]>=score)){b[who()]=score;saveBoard();loadBest()}
 }
 
 /* points along the kite's outline: nose, bowed upper edges, side tips, lower edges, tail piece */
@@ -349,7 +499,7 @@ function update(dt){
   if(state!=='over')scroll+=dt;
   if(state!=='over')dist+=dt*Math.min(140+score*2,200);
   if(state==='over'&&!landAt&&y>=GROUND-15)landAt=time;
-  if(state==='ready'){y=290+Math.sin(time*3)*8;return}
+  if(state==='ready'){y=(menu?470:290)+Math.sin(time*3)*8;return}
   if(state==='over'){
     if(y>=GROUND-15){y=GROUND-14;sideSway=0;return}
     fallT+=dt;vy+=(swingSpeed(fallT)-vy)*Math.min(1,dt*4);y=Math.min(y+vy*dt,GROUND-14);
@@ -469,7 +619,7 @@ function paperPath(amp,ph,fx,fy){
 }
 function paperKite(col,amp,ph,edgeW,turn,air){
   // turn the on-screen air direction into the kite's own frame
-  const k=KITES[col],c=Math.cos(turn),sn=Math.sin(turn),len=Math.hypot(air.x,air.y)||1;
+  const k=typeof col==='number'?KITES[col]:col,c=Math.cos(turn),sn=Math.sin(turn),len=Math.hypot(air.x,air.y)||1;
   const fx=(air.x*c+air.y*sn)/len,fy=(air.y*c-air.x*sn)/len;
   g.save();paperPath(amp,ph,fx,fy);g.clip();
   g.save();g.scale(1.15,1);k.paint();g.restore();
@@ -477,7 +627,7 @@ function paperKite(col,amp,ph,edgeW,turn,air){
   paperPath(amp,ph,fx,fy);g.strokeStyle='#2a1410';g.lineWidth=edgeW;g.lineJoin='round';g.stroke();
   // the tail triangle is braced by sticks, so it holds its shape
   finPath();
-  g.fillStyle=FIN[col];g.fill();g.stroke();
+  g.fillStyle=k.fin||FIN[col];g.fill();g.stroke();
   line([[0,-20],[0,19]],'#4a2c1d',1.1);
   g.beginPath();g.moveTo(-24,0);g.quadraticCurveTo(0,-24,24,0);g.stroke();
 }
@@ -686,11 +836,11 @@ function text(t,x,yy,size,col='#fff'){
   g.lineWidth=Math.max(3,size/7);g.strokeStyle='#2a1410';
   g.strokeText(t,x,yy+size/12);g.strokeText(t,x,yy);g.fillStyle=col;g.fillText(t,x,yy);
 }
-function gear(x,yy){
-  g.save();g.translate(x,yy);g.strokeStyle='#fff';g.lineWidth=4;
-  g.beginPath();g.arc(0,0,7,0,C);g.stroke();
-  for(let i=0;i<8;i++){const t=i*C/8;g.beginPath();g.moveTo(Math.cos(t)*8,Math.sin(t)*8);g.lineTo(Math.cos(t)*12,Math.sin(t)*12);g.stroke()}
-  g.restore();
+function button(b){ // flat, soft pill with no outline
+  g.fillStyle=b.on?'#ffd023':'rgba(20,28,52,.55)';
+  g.beginPath();g.roundRect?g.roundRect(b.x,b.y,b.w,b.h,b.h/2):g.rect(b.x,b.y,b.w,b.h);g.fill();
+  g.font=`600 ${b.h>32?15:13}px system-ui,sans-serif`;g.textAlign='center';g.textBaseline='middle';
+  g.fillStyle=b.on?'#2a1410':'#fff';g.fillText(b.label,b.x+b.w/2,b.y+b.h/2+1);
 }
 function draw(){
   const T0=TIMES[tod],sky=g.createLinearGradient(0,0,0,GROUND);
@@ -722,31 +872,29 @@ function draw(){
   }
   kite();
   
-  if(state!=='play'&&state!=='launch')gear(W-32,30);
-  if(player&&state==='ready')text(player,W/2,up()?440:485,18,'#ffd023');
+  if(player&&state==='ready'&&!menu)text(player,W/2,up()?440:485,18,'#ffd023');
   if(state==='launch'||state==='play'||state==='paused')text(score,W/2,70,48);
   if(state==='paused')text(desktop?'Paused: press space':'Paused: tap to resume',W/2,300,22);
   if(state==='ready'){
     text('CHANGA',W/2,138,62,'#ffd023');text('CHAITT',W/2,192,62,'#ffd023');
-    for(const [label,x,m] of[['Side',60,'side'],['Climb',184,'up']]){
-      g.fillStyle=mode===m?'#ffd023':'rgba(15,28,48,.7)';g.beginPath();g.roundRect?g.roundRect(x,228,116,32,10):g.rect(x,228,116,32);g.fill();
-      g.font='800 17px system-ui,sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillStyle=mode===m?'#2a1410':'#fff';g.fillText(label,x+58,245);
+    if(!menu){
+      text(desktop?(up()?'Press space to launch':'Press space to fly'):up()?'Tap to launch':'Tap to fly',W/2,up()?350:380,24);
+      text(up()?(desktop?'Each press switches direction':'Each tap switches direction'):'Fly over Kathmandu',W/2,up()?380:412,16,'#fff',600);
+      if(topScore())text('Best: '+topScore(),W/2,up()?410:452,18);
     }
-    text(desktop?(up()?'Press space to launch':'Press space to fly'):up()?'Tap to launch':'Tap to fly',W/2,up()?350:380,24);
-    text(up()?(desktop?'Each press switches direction':'Each tap switches direction'):'Fly over Kathmandu',W/2,up()?380:412,16,'#fff',600);
-    if(topScore())text('Best: '+topScore(),W/2,up()?410:452,18);
   }
   if(state==='over'){
-    g.fillStyle='rgba(15,28,48,.82)';g.beginPath();g.roundRect?g.roundRect(60,200,240,200,18):g.rect(60,200,240,200);g.fill();
+    g.fillStyle='rgba(15,28,48,.82)';g.beginPath();g.roundRect?g.roundRect(60,200,240,244,18):g.rect(60,200,240,244);g.fill();
     text('CHANGA CHAIT!!',W/2,240,22,'#ffd023');
     if(player)text(player,W/2,266,13);
     text('Score: '+score,W/2,292,24);text('Best: '+topScore(),W/2,326,20);
-    if(time-overAt>1.8)text(desktop?'Space to try again':'Tap to try again',W/2,372,18);
+    if(time-overAt>1.8)text(desktop?'Space to try again':'Tap to try again',W/2,370,18);
   }
+  buttons().forEach(button);
 }
 let prev=performance.now();
 function loop(now){
-  const dt=Math.max(0,Math.min((now-prev)/1000,.033));prev=now;update(dt);if(state!=='paused')swayTail(dt);draw();requestAnimationFrame(loop);
+  const dt=Math.max(0,Math.min((now-prev)/1000,.033));prev=now;update(dt);if(state!=='paused')swayTail(dt);draw();if(!el('scores').hidden)drawMedals();requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
 </script>
