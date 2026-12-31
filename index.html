@@ -1,0 +1,754 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Changa Chaitt</title>
+<style>
+html,body{margin:0;height:100%;background:#14243a;overflow:hidden}
+body{display:flex;align-items:center;justify-content:center;font-family:system-ui,sans-serif}
+canvas{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;display:block}
+#panel{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(8,14,32,.6);z-index:2}
+#panel[hidden]{display:none}
+#box{width:min(82%,320px);box-sizing:border-box;background:#1a2745;color:#fff;border-radius:16px;padding:18px;font-size:16px}
+#box h2{margin:0 0 8px;color:#ffd023;font-size:22px}
+#box h3{margin:16px 0 6px;font-size:15px;color:#ffd023}
+.row{display:flex;justify-content:space-between;align-items:center;padding:8px 0}
+.row button{min-width:64px}
+#box button{font:inherit;font-weight:700;border:0;border-radius:8px;padding:8px 14px;background:#ffd023;color:#2a1410}
+#box button[aria-pressed=false]{background:#5b6785;color:#fff}
+#box input{width:100%;box-sizing:border-box;font:inherit;padding:9px;border-radius:8px;border:0}
+#note{font-size:13px;line-height:1.4;color:#c5d0ea;margin:6px 0 14px;min-height:2.8em}
+#done{width:100%}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="Changa Chaitt game. Tap or press space to lift the kite."></canvas>
+<div id="panel" hidden><div id="box" role="dialog" aria-label="Settings">
+  <h2>Settings</h2>
+  <div class="row"><span>Sound</span><button id="snd" type="button"></button></div>
+  <div class="row"><span>Vibration</span><button id="vib" type="button"></button></div>
+  <h3>Profile</h3>
+  <input id="name" maxlength="14" placeholder="Your name" aria-label="Your name" autocomplete="off">
+  <p id="note"></p>
+  <button id="done" type="button">Done</button>
+</div></div>
+<script>
+const W=360,H=640,GROUND=570,PW=62,KX=96;
+const cv=document.getElementById('c'),main=cv.getContext('2d');
+let g=main;
+
+function fit(){
+  const s=Math.min(innerWidth/W,innerHeight/H),d=Math.min(devicePixelRatio||1,3);
+  cv.style.width=W*s+'px';cv.style.height=H*s+'px';
+  cv.width=Math.round(W*s*d);cv.height=Math.round(H*s*d);
+  main.setTransform(cv.width/W,0,0,cv.height/H,0,0);
+}
+addEventListener('resize',fit);fit();
+
+let best=0,muted=false;
+try{best=+localStorage.getItem('kiteBest')||0;muted=localStorage.getItem('kiteMute')==='1'}catch(e){}
+const save=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
+
+let ac;
+function tone(f,to,dur,type='triangle',vol=.12){
+  if(muted)return;
+  try{
+    ac=ac||new (window.AudioContext||window.webkitAudioContext)();ac.resume();
+    const o=ac.createOscillator(),a=ac.createGain(),t=ac.currentTime;
+    o.type=type;o.frequency.setValueAtTime(f,t);o.frequency.exponentialRampToValueAtTime(to,t+dur);
+    a.gain.setValueAtTime(vol,t);a.gain.exponentialRampToValueAtTime(.001,t+dur);
+    o.connect(a).connect(ac.destination);o.start(t);o.stop(t+dur);
+  }catch(e){}
+}
+
+let state,y,vy,pillars,score,time=0,scroll=0,overAt=0,trail;
+let kiteNo=-1,landAt=0,dist=0,rope=null;
+try{const n=parseInt(localStorage.getItem('kiteNo'),10);if(n>=0)kiteNo=n}catch(e){}
+/* times of day: sky top and bottom, far peaks, snow, hills, city silhouette, cloud, shade over the ground, sun or moon [x, y, radius, colour] */
+const TIMES=[
+  {name:'dawn',  sky:['#7d86c8','#ffd2b8'],peak:'#9d93bb',snow:'#ffe6e0',hill:'#6d7f86',city:'#565885',cloud:'#ffe3dc',shade:'rgba(150,90,140,.12)',orb:[70,330,24,'#ffd9a0']},
+  {name:'day',   sky:['#5aa7e8','#8cc7f0'],peak:'#8ea9cb',snow:'#f4f9ff',hill:'#5f8a76',city:'#4d6489',cloud:'#e9f6ff',shade:null,orb:[284,108,24,'#ffe58a']},
+  {name:'sunset',sky:['#6a4c93','#ff9e5e'],peak:'#96688f',snow:'#ffc9a8',hill:'#6b5468',city:'#4a3057',cloud:'#ffb899',shade:'rgba(190,70,40,.17)',orb:[285,300,32,'#ffcf5c']},
+  {name:'dusk',  sky:['#2c3270','#b96f98'],peak:'#5c5688',snow:'#c9b3d6',hill:'#40476a',city:'#2a2a50',cloud:'#8e709f',shade:'rgba(30,20,80,.3)',orb:[300,245,17,'#fff0d8']},
+  {name:'night', sky:['#0b1233','#263a6b'],peak:'#33466f',snow:'#93a6cc',hill:'#1f3448',city:'#111a36',cloud:'#33456f',shade:'rgba(5,10,45,.42)',orb:[316,78,18,'#f2f4ff'],stars:true}
+];
+let tod=-1;
+let vibrate=true,player='';
+try{vibrate=localStorage.getItem('kiteVibe')!=='0';player=localStorage.getItem('kiteName')||''}catch(e){}
+const el=id=>document.getElementById(id),canBuzz=typeof navigator.vibrate==='function';
+const buzz=ms=>{if(vibrate&&canBuzz)try{navigator.vibrate(ms)}catch(e){}};
+function showSettings(){
+  for(const [id,on] of[['snd',!muted],['vib',vibrate&&canBuzz]]){const b=el(id);b.textContent=on?'On':'Off';b.setAttribute('aria-pressed',on)}
+  el('vib').disabled=!canBuzz;
+  el('note').textContent=(canBuzz?'':'This phone or browser does not support vibration. ')+'Your name is saved on this device only.';
+}
+function openSettings(){if(state==='play')state='paused';el('name').value=player;showSettings();el('panel').hidden=false}
+el('snd').onclick=()=>{muted=!muted;save('kiteMute',muted?'1':'0');showSettings()};
+el('vib').onclick=()=>{vibrate=!vibrate;save('kiteVibe',vibrate?'1':'0');showSettings();buzz(60)};
+el('name').oninput=e=>{player=e.target.value.trim().replace(/\s+/g,' ');save('kiteName',player)};
+el('done').onclick=()=>{el('panel').hidden=true};
+/* two ways to fly: 'side' (tap to lift) and 'up' (climb, tap to switch left and right) */
+let mode='side';
+try{if(localStorage.getItem('kiteMode')==='up')mode='up'}catch(e){}
+const up=()=>mode==='up';
+const HOLD=505,FLY=400,WALL=16;
+/* a kite with no lift falls like a leaf: it swings side to side, rocks with each swing,
+   drops quickest through the middle and hangs for a moment at each end */
+const SWING=3.3,swingSpeed=t=>50+85*Math.abs(Math.cos(t*SWING)),rock=t=>Math.cos(t*SWING)*.8;
+let fallT=0,sideSway=0,loose=[],popup=null;
+let resting=false,ux=180,uy=HOLD,uvx=0,uvy=0,heading=1,alt=0,nextAt=0,things=[],launchAt=0;
+let bestUp=0;try{bestUp=+localStorage.getItem('kiteBestUp')||0}catch(e){}
+const topScore=()=>up()?bestUp:best;
+function setMode(m){mode=m;save('kiteMode',m);resetClimb();rope=null;tilt=0}
+function resetClimb(){ux=180;uy=HOLD;uvx=uvy=0;heading=Math.random()<.5?-1:1;alt=0;nextAt=260;things=[];landAt=0;resting=false;loose=[];popup=null;fallT=0;sideSway=0}
+const desktop=!!(window.matchMedia&&matchMedia('(hover: hover) and (pointer: fine)').matches);
+function reset(){resetClimb();tod=tod<0?Math.floor(Math.random()*TIMES.length):(tod+1+Math.floor(Math.random()*(TIMES.length-1)))%TIMES.length;kiteNo=(kiteNo+1)%5;save('kiteNo',kiteNo);state='ready';y=290;vy=0;pillars=[];score=0;trail=[];landAt=0;sideSway=0;rope=null}
+reset();
+
+function flap(){
+  if(!el('panel').hidden)return;
+  if(state==='over'){if(time-overAt>1.8)reset();return}
+  if(state==='paused'){state='play';return}
+  if(up()){
+    if(state==='ready'){state='launch';launchAt=time;tone(200,700,.5)}
+    else if(state==='play'){heading=-heading;uvy=-330;uvx=heading*145;tone(300,560,.1)}
+    return;
+  }
+  state='play';vy=-330;tone(300,560,.12);
+}
+cv.addEventListener('pointerdown',e=>{
+  e.preventDefault();
+  window.focus(); // so the keys work after a click
+  const r=cv.getBoundingClientRect(),x=(e.clientX-r.left)*W/r.width,py=(e.clientY-r.top)*H/r.height;
+  if(state!=='play'&&x>W-60&&py<60){openSettings();return}
+  if(state==='ready'&&py>=224&&py<=262&&x>=60&&x<=300){setMode(x<180?'side':'up');return}
+  flap();
+});
+addEventListener('keydown',e=>{if(!el('panel').hidden){if(e.code==='Escape')el('panel').hidden=true;return}
+  // computers: space is the only game key, in both modes
+  if(e.code!=='Space')return;
+  e.preventDefault();
+  if(!e.repeat)flap();
+});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&state==='play')state='paused'});
+
+function die(){
+  buzz([90,50,140]);
+  state='over';overAt=time;tone(220,60,.4,'sawtooth');
+  if(up()){uvy=-60;if(score>bestUp){bestUp=score;save('kiteBestUp',bestUp)}}
+  else if(score>best){best=score;save('kiteBest',best)}
+}
+
+/* points along the kite's outline: nose, bowed upper edges, side tips, lower edges, tail piece */
+const OUTLINE=(()=>{
+  const pts=[],bez=(a,c,b)=>{for(let i=0;i<10;i++){const t=i/10,u=1-t;pts.push([u*u*a[0]+2*u*t*c[0]+t*t*b[0],u*u*a[1]+2*u*t*c[1]+t*t*b[1]])}};
+  const seg=(a,b)=>bez(a,[(a[0]+b[0])/2,(a[1]+b[1])/2],b);
+  bez([0,-20],[14,-12],[24,0]);seg([24,0],[8,11.3]);seg([8,11.3],[8,18]);seg([8,18],[0,19]);
+  seg([0,19],[-8,18]);seg([-8,18],[-8,11.3]);seg([-8,11.3],[-24,0]);bez([-24,0],[-14,-12],[0,-20]);
+  return pts;
+})();
+function outlineAt(cx,cy,a){
+  const c=Math.cos(a)*SIZE,sn=Math.sin(a)*SIZE;
+  return OUTLINE.map(([x,yy])=>[cx+x*c-yy*sn,cy+x*sn+yy*c]);
+}
+const touches=(poly,[l,t,r,b])=>poly.some(([x,yy])=>x>=l&&x<=r&&yy>=t&&yy<=b)||[[l,t],[r,t],[l,b],[r,b]].some(([x,yy])=>inside(x,yy,poly));
+function hits(p){
+  const poly=outlineAt(KX,y,angle()+LEAN),low=p.top+p.gap;
+  // each tower is a shaft plus a slightly wider cap at the gap end: [left, top, right, bottom]
+  return [[p.x-1,-999,p.x+PW+1,p.top],[p.x-4,p.top-16,p.x+PW+4,p.top],
+          [p.x-1,low,p.x+PW+1,GROUND],[p.x-4,low,p.x+PW+4,low+16]].some(r=>touches(poly,r));
+}
+
+/* ---- climbing mode ---- */
+const thingY=o=>FLY-(o.at-alt);
+// name, size, body, wing, head, beak, flying speed
+const BIRDS=[
+  {name:'crow',    size:1.1, body:'#1f1f27',wing:'#34343f',head:'#1f1f27',beak:'#45454d',speed:70},
+  {name:'pigeon',  size:1,   body:'#7d8aa0',wing:'#a3aec2',head:'#55637c',beak:'#e8a08a',speed:60},
+  {name:'sparrow', size:.68, body:'#9a6a40',wing:'#6e4526',head:'#7a4a2c',beak:'#3b2a1c',speed:105},
+  {name:'parakeet',size:.9,  body:'#3fa34d',wing:'#2c7f3c',head:'#57bd5c',beak:'#d8413a',speed:88},
+  {name:'eagle',   size:1.6, body:'#6b4a2f',wing:'#4c3220',head:'#d9c3a0',beak:'#f2b632',speed:45}
+];
+const railing=o=>({x:o.side<0?WALL:W-WALL-o.len,y:thingY(o)});
+function thingBoxes(o){
+  const y0=thingY(o);
+  if(o.type==='bird'){const k=BIRDS[o.kind].size;return [[o.x-13*k,y0-7*k,o.x+13*k,y0+7*k]]}
+  const {x}=railing(o),boxes=[[x,y0-22,x+o.len,y0+14]];
+  if(o.type==='rival'&&!o.cut)boxes.push([o.kx-15,y0-127,o.kx+15,y0-93]);
+  return boxes;
+}
+function thread(o){
+  const {x}=railing(o),y0=thingY(o),d=-o.side,cx=o.side<0?x+o.len-16:x+16;
+  return [[cx+d*7,y0-37],[(cx+o.kx)/2+d*6,y0-56],[o.kx,y0-92]];
+}
+const crosses=(poly,pts)=>pts.slice(1).some((b,i)=>{
+  const a=pts[i];
+  for(let k=0;k<=24;k++){const x=a[0]+(b[0]-a[0])*k/24,yy=a[1]+(b[1]-a[1])*k/24;if(inside(x,yy,poly))return [x,yy]}
+  return false;
+});
+function release(o){
+  o.cut=true;
+  loose.push({home:o.kx,x:o.kx,at:FLY-(thingY(o)-110)+alt,t:0,col:o.col});
+}
+function fallLoose(dt){
+  for(const k of loose){
+    k.t+=dt;k.at-=swingSpeed(k.t)*dt;
+    k.x=Math.max(WALL+20,Math.min(W-WALL-20,k.home+Math.sin(k.t*SWING)*38));
+  }
+  loose=loose.filter(k=>FLY-(k.at-alt)<H+60);
+}
+function spawn(){
+  const r=Math.random(),type=r<.34?'balcony':r<.68?'bird':'rival',o={type,at:nextAt,done:false};
+  o.side=Math.random()<.5?-1:1;
+  if(type==='balcony')o.len=80+Math.random()*60;
+  else if(type==='bird'){o.kind=Math.floor(Math.random()*BIRDS.length);o.x=60+Math.random()*240;o.v=o.side*BIRDS[o.kind].speed}
+  else{
+    // another child flies a kite out from a small balcony
+    o.len=58;o.home=o.side<0?WALL+o.len+80:W-WALL-o.len-80;o.kx=o.home;o.phase=Math.random()*6;
+    o.col=(kiteNo+1+Math.floor(Math.random()*4))%5;
+  }
+  things.push(o);nextAt+=Math.max(180,215-score*2);
+}
+function updateClimb(dt){
+  if(state==='ready')return;
+  if(state==='launch'){
+    const t=time-launchAt;
+    uy=t<.35?HOLD+Math.sin(t/.35*Math.PI/2)*14:HOLD+14-(HOLD+14-FLY)*(1-Math.pow(1-Math.min(1,(t-.35)/.65),3));
+    if(t>=1){state='play';uy=FLY;uvy=-300;uvx=0}
+    return;
+  }
+  for(const o of things){
+    if(o.type==='bird'){
+      const m=WALL+14*BIRDS[o.kind].size;o.x+=o.v*dt;
+      if(o.x<m||o.x>W-m){o.v=-o.v;o.x=Math.max(m,Math.min(W-m,o.x))}
+    }
+    if(o.type==='rival')o.kx=o.home+Math.sin(time*1.4+o.phase)*30;
+  }
+  fallLoose(dt);
+  if(state==='over'){
+    // the view stays where it is; the kite drops onto a balcony, the grass, or out of sight
+    if(resting||landAt)return;
+    const before=uy;
+    fallT+=dt;uvy+=(swingSpeed(fallT)-uvy)*Math.min(1,dt*4);uy+=uvy*dt;uvx*=Math.exp(-2.5*dt);
+    ux=Math.max(WALL+24,Math.min(W-WALL-24,ux+(uvx+Math.cos(fallT*SWING)*SWING*38)*dt));
+    for(const o of things){
+      if(o.type==='bird')continue;
+      const {x,y:y0}=railing(o),top=y0-22-18;
+      if(uvy>0&&before<=top&&uy>=top&&ux>x-8&&ux<x+o.len+8){uy=top;uvy=0;resting=true;return}
+    }
+    const floor=GROUND+alt-14;
+    if(uy>=floor&&floor<H){uy=floor;landAt=time}
+    return;
+  }
+  uvy=Math.min(uvy+800*dt,420);uy+=uvy*dt;
+  uvx*=Math.exp(-1.1*dt);ux+=uvx*dt;
+  if(uy<FLY){alt+=FLY-uy;uy=FLY} // the view only ever moves up
+  while(nextAt<alt+FLY+120)spawn();
+  const poly=outlineAt(ux,uy,uvx/150*.35);
+  for(const o of things){
+    if(!o.done&&thingY(o)>uy+45){o.done=true;score++;tone(660,990,.15,'sine',.15)}
+    const boxes=thingBoxes(o),struck=boxes.findIndex(r=>touches(poly,r));
+    if(struck>=0){if(o.type==='rival'&&struck===1)release(o);die();return} // a mid-air clash brings both down
+    if(o.type==='rival'&&!o.cut&&crosses(poly,thread(o))){
+      release(o);score+=3;popup={x:o.kx,at:FLY-(thingY(o)-92)+alt,t:time};tone(1200,300,.18,'square',.08);buzz(40);
+    }
+  }
+  if(poly.some(([x])=>x<=WALL||x>=W-WALL))die();
+  else if(uy>Math.min(H-24,GROUND+alt-14))die();
+  things=things.filter(o=>thingY(o)<H+100);
+}
+function walls(shade){
+  const end=Math.min(H,GROUND+alt+30);
+  for(const x of[0,W-WALL]){
+    box(x,0,WALL,end,x?'#8f4636':'#a4503a');
+    for(let yy=(alt%44)-44;yy<end-30;yy+=44){box(x+3,yy+10,10,18,'#3a211b');box(x+2,yy+8,12,3,'#e7b431')}
+    box(x?x:WALL-3,0,3,end,'#3b1d14');
+    if(shade)box(x,0,WALL,end,shade);
+  }
+}
+function bird(o,y0){
+  const k=BIRDS[o.kind],flap=Math.sin(time*(k.size>1.3?6:k.size<.8?22:13)+o.at)*9,d=o.v>0?1:-1;
+  g.save();g.translate(o.x,y0);g.scale(d*k.size,k.size);
+  const tail=k.name==='parakeet'?28:19;
+  poly([[-9,0],[-tail,-4],[-tail+1,4]],k.wing);
+  g.fillStyle=k.body;g.beginPath();g.ellipse(0,0,11,6,0,0,C);g.fill();
+  disc(10,-4,4.8,k.head);
+  poly([[14,-6],[20,-3],[14,-1]],k.beak);
+  if(k.name==='crow')disc(6,-1,3.2,'#6d6d78');
+  if(k.name==='sparrow'){disc(3,3,4,'#e6d3b3');for(const x of[-6,-1,4])box(x,-3,3,1.5,'#4a2c16')}
+  if(k.name==='parakeet')line([[7,-1],[12,1]],'#d8413a',1.8);
+  if(k.name==='eagle')for(const x of[-5,0,5])line([[x,0],[x-2,5]],'#c9a877',1.2);
+  poly([[-7,-1],[-3,-7-flap],[7,-1]],k.wing);
+  if(k.name==='pigeon'){line([[-3,-2-flap*.35],[2,-2-flap*.35]],'#38445a',1.6);disc(7,0,2.5,'#6fae9a')}
+  if(k.name==='eagle')line([[-6,-2],[-4,-8-flap],[2,-4-flap*.5]],'#8a6440',1.5);
+  disc(11,-5,1.1,k.name==='pigeon'?'#f28c28':'#fff');
+  g.restore();
+}
+function balcony(o,shade){
+  const {x:x0,y:y0}=railing(o),w=o.len,wallX=o.side<0?WALL:W-WALL;
+  if(o.type==='rival'){
+    const d=-o.side,cx=o.side<0?x0+w-16:x0+16;
+    child(cx,['#2f6fd0','#2f9b5b','#f28c28','#e4468f','#6a3fb5'][o.col],'#26303f',.8,true,o.col,y0+4,d,true,o.cut);
+    line(o.cut?[[cx+d*12,y0-22],[cx+d*16,y0-10],[cx+d*19+Math.sin(time*2)*3,y0+22]]:thread(o),'rgba(255,255,255,.95)',1.2);
+  }
+  box(x0,y0+4,w,10,'#8e2f2a');box(x0,y0+4,w,3,'#e7b431');
+  box(x0,y0-22,w,4,'#5b3a2c');for(let x=x0+4;x<x0+w-2;x+=10)box(x,y0-18,4,22,'#7a5232');
+  box(o.side<0?x0+w-4:x0,y0-22,4,30,'#5b3a2c');
+  line([[wallX,y0+34],[wallX-o.side*w*.6,y0+14]],'#5b3a2c',4);
+  if(o.type==='balcony')for(let x=x0+14;x<x0+w-8;x+=28){disc(x,y0-25,6,'#3f8a3a');disc(x+2,y0-29,3,'#f28c28')}
+  if(shade)box(x0,y0-22,w,36,shade);
+}
+function paintRival(x,yy,col,turn,trailing,amp=1.05,air={x:-1,y:0}){
+  const k=KITES[col];
+  line(trailing,k.tail,2);
+  g.save();g.translate(x,yy);g.rotate(turn);g.scale(.85,.85);
+  paperKite(col,amp,time*26+x*.05,2,turn,air);g.restore();
+}
+function rivalKite(o,y0){
+  if(o.cut)return;
+  paintRival(o.kx,y0-110,o.col,Math.sin(time*1.4+o.phase+1.5)*.3,
+    [[o.kx,y0-92],[o.kx-10,y0-70],[o.kx-18+Math.sin(time*5+o.phase)*4,y0-56]]);
+}
+function looseKites(){
+  for(const k of loose){
+    const yy=FLY-(k.at-alt),turn=rock(k.t);
+    // the tail and the cut thread trail above, lagging behind the swing
+    const lag=t=>Math.sin((k.t-t)*SWING)*38-Math.sin(k.t*SWING)*38;
+    paintRival(k.x,yy,k.col,turn,[[k.x,yy+14],[k.x+lag(.2),yy-6],[k.x+lag(.4),yy-32]],1.65,{x:0,y:-1});
+    line([[k.x,yy],[k.x+lag(.3)*.6,yy+24],[k.x+lag(.6),yy+44]],'rgba(255,255,255,.8)',1);
+  }
+}
+function obstacles(shade){
+  for(const o of things){
+    const y0=thingY(o);if(y0<-50||y0>H+100)continue;
+    if(o.type==='bird')bird(o,y0);
+    else{balcony(o,shade);if(o.type==='rival')rivalKite(o,y0)}
+  }
+  looseKites();
+  if(popup&&time-popup.t<1.1)text('CHAIT! +3',Math.max(80,Math.min(W-80,popup.x)),FLY-(popup.at-alt)-(time-popup.t)*30,20,'#ffd023');
+}
+function launcher(){
+  if(state==='over')return;
+  const t=state==='launch'?time-launchAt:0,crouch=state==='launch'&&t<.35?Math.sin(t/.35*Math.PI/2)*9:0;
+  const jump=state==='launch'&&t>=.35&&t<.75?Math.sin((t-.35)/.4*Math.PI)*16:0;
+  child(180,'#d8413a','#26303f',1.5,true,0,GROUND+40+crouch-jump,1,true);
+}
+function inside(x,yy,poly){
+  let hit=false;
+  for(let i=0,j=poly.length-1;i<poly.length;j=i++){
+    const [ax,ay]=poly[i],[bx,by]=poly[j];
+    if((ay>yy)!==(by>yy)&&x<(bx-ax)*(yy-ay)/(by-ay)+ax)hit=!hit;
+  }
+  return hit;
+}
+function update(dt){
+  time+=dt;
+  if(state==='paused')return;
+  if(up()){scroll+=dt*.2;updateClimb(dt);return}
+  if(state!=='over')scroll+=dt;
+  if(state!=='over')dist+=dt*Math.min(140+score*2,200);
+  if(state==='over'&&!landAt&&y>=GROUND-15)landAt=time;
+  if(state==='ready'){y=290+Math.sin(time*3)*8;return}
+  if(state==='over'){
+    if(y>=GROUND-15){y=GROUND-14;sideSway=0;return}
+    fallT+=dt;vy+=(swingSpeed(fallT)-vy)*Math.min(1,dt*4);y=Math.min(y+vy*dt,GROUND-14);
+    sideSway=Math.sin(fallT*SWING)*34*Math.max(0,Math.min(1,(GROUND-14-y)/90));
+    return;
+  }
+  vy=Math.min(vy+1000*dt,480);y+=vy*dt;
+  if(y<14){y=14;vy=0}
+  if(y>GROUND-14){y=GROUND-14;if(state==='play')die();return}
+  if(state!=='play')return;
+  const speed=Math.min(140+score*2,200),gap=Math.max(198-score*2,166);
+  const last=pillars[pillars.length-1];
+  if(!last||last.x<W-210){
+    pillars.push({x:W+10,top:70+Math.random()*(GROUND-140-gap),gap,done:false});
+  }
+  for(const p of pillars){
+    p.x-=speed*dt;
+    if(!p.done&&p.x+PW<KX){p.done=true;score++;tone(660,990,.15,'sine',.15)}
+    if(state==='play'&&hits(p))die();
+  }
+  pillars=pillars.filter(p=>p.x>-PW-20);
+  trail.unshift(y);trail.length=Math.min(trail.length,14);
+}
+
+function poly(pts,fill){
+  g.beginPath();pts.forEach((p,i)=>i?g.lineTo(p[0],p[1]):g.moveTo(p[0],p[1]));
+  g.closePath();g.fillStyle=fill;g.fill();
+}
+function mountains(off,base,h,w,col,snow){
+  const start=-(off%w);
+  for(let x=start-w;x<W+w;x+=w){
+    poly([[x-30,base],[x+w/2,base-h],[x+w+30,base]],col);
+    const k=.28,half=(w/2+30)*k;
+    if(snow)poly([[x+w/2-half,base-h+h*k],[x+w/2,base-h],[x+w/2+half,base-h+h*k],[x+w/2+half*.3,base-h+h*k*.7],[x+w/2-half*.2,base-h+h*k*1.1]],snow);
+  }
+}
+const FLAGS=['#2f6fd0','#f4f4ef','#d8413a','#2f9b5b','#f2c230'];
+function pillar(x,from,to,capAtBottom){
+  g.fillStyle='#a4503a';g.fillRect(x,from,PW,to-from);
+  g.fillStyle='#7c3727';for(let yy=from,r=0;yy<to;yy+=11,r++){g.fillRect(x,yy,PW,1.5);for(let xx=x+(r%2?8:18);xx<x+PW;xx+=20)g.fillRect(xx,yy,1.5,Math.min(11,to-yy))}
+  g.fillStyle='#c9694a';g.fillRect(x+6,from,8,to-from);
+  g.strokeStyle='#2a1410';g.lineWidth=4;g.strokeRect(x,from-2,PW,to-from+4);
+  const edge=capAtBottom?to:from,d=capAtBottom?-1:1;
+  poly([[x-4,edge],[x+PW+4,edge],[x+PW+4,edge+d*16],[x+48,edge+d*26],[x+34,edge+d*15],[x+18,edge+d*28],[x-4,edge+d*14]],'#5b2a22');
+  g.fillStyle='#e7b431';g.fillRect(x-4,edge-(d<0?3:0),PW+8,3);
+  const fy=edge+d*44;
+  g.strokeStyle='#3b2f2a';g.lineWidth=1.5;g.beginPath();g.moveTo(x,fy);g.quadraticCurveTo(x+PW/2,fy+10,x+PW,fy);g.stroke();
+  FLAGS.forEach((c,i)=>{const fx=x+3+i*12,t=(i+.5)/5,yy=fy+20*t*(1-t);g.fillStyle=c;g.fillRect(fx,yy,9,11+Math.sin(time*7+i)*1.5)});
+}
+const C=Math.PI*2;
+function disc(x,yy,r,c){g.fillStyle=c;g.beginPath();g.arc(x,yy,r,0,C);g.fill()}
+function box(x,yy,w,h,c){g.fillStyle=c;g.fillRect(x,yy,w,h)}
+function line(pts,c,w){g.beginPath();pts.forEach((p,i)=>i?g.lineTo(p[0],p[1]):g.moveTo(p[0],p[1]));g.strokeStyle=c;g.lineWidth=w;g.stroke()}
+const T=[0,-21],R=[21,0],B=[0,21],L=[-21,0],O=[0,0],DIAMOND=[T,R,B,L];
+const KITES=[
+  {tail:'#b85a2a',paint(){box(-24,-22,48,22,'#b85a2a');box(-24,0,48,22,'#ece6cc')}},
+  {tail:'#2f6fd0',paint(){box(-22,-22,44,44,'#f4f4ef');for(let i=-21;i<21;i+=12)box(-22,i,44,6,'#2f6fd0');disc(0,0,6,'#f2c230')}},
+  {tail:'#2f9b5b',paint(){box(-22,-22,44,44,'#2f9b5b');for(let i=0;i<4;i++)for(let j=0;j<4;j++)if((i+j)%2)box(-22+i*11,-22+j*11,11,11,'#fff1b8')}},
+  {tail:'#f28c28',paint(){box(-22,-22,44,44,'#6a3fb5');disc(0,0,13,'#f28c28');disc(0,0,8,'#fff');disc(0,0,4,'#d8413a')}},
+  {tail:'#e4468f',paint(){box(-22,-22,44,44,'#14315c');poly([[-21,0],[0,-9],[21,0],[0,21]],'#e4468f');poly([[-21,0],[0,3],[21,0],[0,21]],'#35c2c9');for(const p of[[0,-13],[-8,-5],[8,-5]])disc(p[0],p[1],2.5,'#fff')}}
+];
+/* ---- children who run in and claim the fallen kite ---- */
+const KIDS=[['#d8413a','#26303f',0,1.05],['#2f6fd0','#4a3428',32,.92],['#2f9b5b','#26303f',60,1],['#f28c28','#3a3a52',90,.85]];
+const leadX=()=>-30+190*(time-landAt);
+function carried(){
+  if(state!=='over'||!landAt||leadX()<(up()?ux:KX)-6)return null;
+  return {x:leadX(),y:GROUND+(up()?alt:0)-44+Math.sin(time*16)*2};
+}
+// the rival who lost a kite: head bowed, rubbing both eyes, sobbing, with tears rolling down
+function crying(shirt){
+  const sob=Math.abs(Math.sin(time*7))*1.5;
+  g.translate(0,sob);
+  disc(0,-40,8,'#a96d48');
+  g.fillStyle='#1d1412';g.beginPath();g.arc(0,-42,8.5,Math.PI*.9,Math.PI*2.15);g.fill();
+  line([[-6,-40],[-2,-39]],'#111',1.3);line([[2,-39],[6,-40]],'#111',1.3);
+  g.strokeStyle='#4a1612';g.lineWidth=1.4;g.beginPath();g.arc(0,-33,3,Math.PI*1.15,Math.PI*1.85);g.stroke();
+  const rub=Math.sin(time*11)*1.2;
+  for(const e of[-1,1]){
+    line([[e*6,-31],[e*13,-32],[e*8,-39+rub*e]],'#8a5638',3.5);disc(e*8,-39+rub*e,2.4,'#a96d48');
+    for(let n=0;n<2;n++){const t=(time*1.3+n*.5+(e+1)*.2)%1;disc(e*(5+t*9),-37+t*t*20,2,'rgba(150,215,255,'+(1-t*.6)+')')}
+  }
+}
+function child(x,shirt,shorts,size,holding,i,feet=GROUND+26,dir=1,still=false,sad=false){
+  const step=still?.25:Math.sin(time*16+i*2),bob=-Math.abs(step)*3;
+  g.save();g.translate(x,feet);g.scale(-size*dir,size); // drawn facing left, mirrored to run right
+  g.fillStyle='rgba(0,0,0,.25)';g.beginPath();g.ellipse(0,1,13,3,0,0,C);g.fill();
+  g.translate(0,bob);g.lineCap='round';
+  line([[0,-17],[step*9,-bob]],'#8a5638',4);line([[0,-17],[-step*9,-bob]],'#8a5638',4);
+  box(-7,-22,14,8,shorts);box(-7,-36,14,15,shirt);
+  if(sad){crying(shirt);g.restore();return}
+  if(holding){line([[-5,-33],[-9,-52]],'#8a5638',3.5);line([[5,-33],[9,-52]],'#8a5638',3.5)}
+  else{line([[-5,-33],[-15,-42+step*5]],'#8a5638',3.5);line([[5,-33],[13,-44-step*5]],'#8a5638',3.5)}
+  disc(0,-43,8,'#a96d48');
+  g.fillStyle='#1d1412';g.beginPath();g.arc(0,-45,8.5,Math.PI*.95,Math.PI*2.1);g.fill();
+  disc(-4,-43,1.3,'#111');g.fillStyle='#5a1f1a';g.beginPath();g.arc(-4,-39,2.5,0,Math.PI);g.fill();
+  g.restore();
+}
+function children(){
+  if(state!=='over'||!landAt)return;
+  const x=leadX(),has=!!carried();
+  for(let i=KIDS.length-1;i>=0;i--){const [shirt,shorts,off,size]=KIDS[i];child(x-off,shirt,shorts,size,has&&i===0,i)}
+}
+/* changa outline: pointed nose, bowed upper edges, straight lower edges, triangle tail piece */
+const FIN=['#2d2d33','#14315c','#d8413a','#f28c28','#f2c230'];
+function sailPath(){g.beginPath();g.moveTo(0,-20);g.quadraticCurveTo(14,-12,24,0);g.lineTo(0,17);g.lineTo(-24,0);g.quadraticCurveTo(-14,-12,0,-20);g.closePath()}
+function finPath(){g.beginPath();g.moveTo(0,8);g.lineTo(8,18);g.quadraticCurveTo(0,20,-8,18);g.closePath()}
+/* ---- thin paper: the bowed top stays taut, the loose lower edges give a little with the passing air ----
+   (fx,fy) is the direction the air streams across the sheet: ripples push and travel that way. */
+const ripple=(x,yy,fx,fy,amp,ph)=>amp*Math.sin((x*fx+yy*fy)*.3-ph);
+function paperPath(amp,ph,fx,fy){
+  g.beginPath();g.moveTo(0,-20);g.quadraticCurveTo(14,-12,24,0);
+  const edge=(ax,ay,bx,by)=>{
+    for(let i=1;i<=12;i++){const t=i/12,x=ax+(bx-ax)*t,yy=ay+(by-ay)*t,w=ripple(x,yy,fx,fy,amp,ph)*Math.sin(t*Math.PI)**2;g.lineTo(x+fx*w,yy+fy*w)}
+  };
+  edge(24,0,0,17);edge(0,17,-24,0);
+  g.quadraticCurveTo(-14,-12,0,-20);g.closePath();
+}
+function paperKite(col,amp,ph,edgeW,turn,air){
+  // turn the on-screen air direction into the kite's own frame
+  const k=KITES[col],c=Math.cos(turn),sn=Math.sin(turn),len=Math.hypot(air.x,air.y)||1;
+  const fx=(air.x*c+air.y*sn)/len,fy=(air.y*c-air.x*sn)/len;
+  g.save();paperPath(amp,ph,fx,fy);g.clip();
+  g.save();g.scale(1.15,1);k.paint();g.restore();
+  g.restore();
+  paperPath(amp,ph,fx,fy);g.strokeStyle='#2a1410';g.lineWidth=edgeW;g.lineJoin='round';g.stroke();
+  // the tail triangle is braced by sticks, so it holds its shape
+  finPath();
+  g.fillStyle=FIN[col];g.fill();g.stroke();
+  line([[0,-20],[0,19]],'#4a2c1d',1.1);
+  g.beginPath();g.moveTo(-24,0);g.quadraticCurveTo(0,-24,24,0);g.stroke();
+}
+// how hard the wind shakes the player's paper
+function shake(){
+  if(state==='ready'||state==='launch')return .7;
+  if(state==='over')return landAt||(up()?resting:y>=GROUND-15)?.25:1.8;
+  return 1.4;
+}
+// which way the air runs past the player's kite: opposite to the way the kite is moving
+const flow={x:-1,y:0};
+function airAim(){
+  if(state==='over')return landAt||(up()?resting:y>=GROUND-15)?{x:-1,y:0}:{x:0,y:-1};
+  if(up())return state==='play'?{x:-uvx,y:-uvy}:{x:-1,y:0};
+  return state==='play'?{x:-Math.min(140+score*2,200),y:-vy}:{x:-1,y:0};
+}
+function easeFlow(dt){
+  const t=airAim(),n=Math.hypot(t.x,t.y)||1,f=Math.min(1,dt*9);
+  flow.x+=(t.x/n-flow.x)*f;flow.y+=(t.y/n-flow.y)*f;
+}
+const LEAN=.5,SIZE=1.25;
+let tilt=0; // eases toward the flight angle so the kite doesn't snap and whip the tail
+const angle=()=>tilt;
+const twist=()=>up()?tilt:tilt+LEAN;
+function kitePos(){const held=carried();return {x:held?held.x:up()?ux:KX+sideSway,y:held?held.y:up()?uy:y,held:!!held}}
+
+/* ---- streamer: a chain of points pulled by gravity and dragged by the passing air ---- */
+const SEG=4,COUNT=28,STEP=1/120;
+let spare=0;
+function tailRoot(){
+  const p=kitePos(),a=twist(),d=18*SIZE;
+  return {x:p.x-Math.sin(a)*d,y:p.y+Math.cos(a)*d};
+}
+function swayTail(dt){
+  easeFlow(dt);
+  const aim=up()?(state==='play'?uvx/150*.35:state==='over'?(resting||landAt?.1:rock(fallT)):0):state==='over'?(y>=GROUND-15?0:rock(fallT)):state==='ready'?0:Math.max(-.35,Math.min(.6,vy/700));
+  tilt+=(aim-tilt)*Math.min(1,dt*7);
+  const root=tailRoot();
+  if(!rope){rope=[];for(let i=0;i<COUNT;i++)rope.push({x:root.x-i*SEG,y:root.y,px:root.x-i*SEG,py:root.y})}
+  const from={x:rope[0].x,y:rope[0].y};
+  spare+=dt;
+  const steps=Math.floor(spare/STEP);spare-=steps*STEP;
+  for(let n=1;n<=steps;n++){
+    // air streams past at flying speed; only a light breeze once the kite is down
+    const climbing=up(),wind=climbing?0:state==='over'?-30:-1.7*Math.min(140+score*2,200),t=time+n*STEP;
+    const fall=climbing&&(state==='play'||state==='launch')?170:0; // air rushing down past a climbing kite
+    const flutter=climbing?fall||30:Math.abs(wind);
+    rope[0].x=from.x+(root.x-from.x)*n/steps;rope[0].y=from.y+(root.y-from.y)*n/steps;
+    for(let i=1;i<COUNT;i++){
+      const q=rope[i],vx=(q.x-q.px)/STEP,vy2=(q.y-q.py)/STEP;
+      const gust=Math.sin(t*11-i*.6)*flutter*1.3*(i/COUNT);
+      q.px=q.x;q.py=q.y;
+      q.x+=(vx+((wind-vx)*6+(climbing?gust:0))*STEP)*STEP;
+      q.y+=(vy2+((fall-vy2)*6+170+(climbing?0:gust))*STEP)*STEP;
+    }
+    for(let k=0;k<4;k++)for(let i=1;i<COUNT;i++){
+      const u=rope[i-1],q=rope[i],dx=q.x-u.x,dy=q.y-u.y,len=Math.hypot(dx,dy)||1,f=(len-SEG)/len;
+      if(i===1){q.x-=dx*f;q.y-=dy*f}
+      else{u.x+=dx*f*.35;u.y+=dy*f*.35;q.x-=dx*f*.65;q.y-=dy*f*.65}
+    }
+    const ground=GROUND+(up()?alt:0)+6;
+    for(let i=1;i<COUNT;i++)if(rope[i].y>ground){rope[i].y=ground;rope[i].px=rope[i].x}
+  }
+}
+function drawTail(col){
+  if(!rope)return;
+  g.lineCap='round';
+  for(let i=1;i<COUNT;i++)line([[rope[i-1].x,rope[i-1].y],[rope[i].x,rope[i].y]],col,2.4-1.6*i/COUNT);
+}
+function kite(){
+  const p=kitePos(),k=KITES[kiteNo];
+  if(!p.held&&!up())line([[KX,y+4],[KX-25,y+55],[KX-55,y+130],[KX-110,GROUND]],'rgba(255,255,255,.85)',1.2);
+  if(up()&&(state==='play'||state==='launch'))line([[p.x,p.y+4],[p.x+(180-p.x)*.3,p.y+110],[180,H+10]],'rgba(255,255,255,.85)',1.2);
+  drawTail(k.tail);
+  g.save();g.translate(p.x,p.y);g.rotate(twist());g.scale(SIZE,SIZE);
+  paperKite(kiteNo,shake(),time*(state==='ready'||state==='launch'?16:30),1.8,twist(),flow);
+  g.restore();
+}
+
+/* ---- Kathmandu scenery, painted once onto a repeating strip ---- */
+const CITY_W=1800,CITY_H=300;
+const city=document.createElement('canvas');city.width=CITY_W*2;city.height=CITY_H*2;
+(function(){
+  const main=g,c=city.getContext('2d');c.scale(2,2);
+  paintCity(c);
+  function paintCity(c){
+    const rect=(x,y,w,h,f)=>{c.fillStyle=f;c.fillRect(x,y,w,h)};
+    const shape=(pts,f)=>{c.beginPath();pts.forEach((p,i)=>i?c.lineTo(p[0],p[1]):c.moveTo(p[0],p[1]));c.closePath();c.fillStyle=f;c.fill()};
+    const dot=(x,y,r,f,a=0,b=C)=>{c.beginPath();c.arc(x,y,r,a,b);c.fillStyle=f;c.fill()};
+    const G=CITY_H;
+    function house(x,w,h,col){
+      rect(x-2,G-h-2,w+4,h+2,'#3a2a3a');
+      rect(x,G-h,w,h,col);rect(x-2,G-h-4,w+4,5,'#8d4a3a');
+      for(let yy=G-h+9;yy<G-18;yy+=20)for(let xx=x+6;xx<x+w-9;xx+=15){rect(xx,yy,9,11,'#4b3a35');rect(xx+4,yy,1,11,'#d9b98c')}
+      rect(x+w/2-6,G-16,12,16,'#5b3a2c');
+    }
+    const cols=['#d9a27c','#c9766a','#e3c48f','#9fb4b0','#b98d9d','#d18f62'];
+    for(let i=0,x=0;x<CITY_W;i++){const w=36+(i*17)%23,h=30+[18,4,30,12,24,0,36,8,20][i%9];house(x,Math.min(w,CITY_W-x),h,cols[i%cols.length]);x+=w+2}
+    /* stupa */
+    let s=170;
+    rect(s-95,G-28,190,28,'#e8e2d6');rect(s-78,G-44,156,18,'#f4f0e8');
+    dot(s,G-44,69,'#3a2a3a',Math.PI,C);dot(s,G-44,66,'#fbf9f3',Math.PI,C);
+    for(let i=-2;i<=2;i++){c.beginPath();c.moveTo(s+i*30,G-44);c.quadraticCurveTo(s+i*24,G-96,s,G-108);c.strokeStyle='#f2c230';c.lineWidth=1.2;c.stroke()}
+    rect(s-23,G-140,46,32,'#e7b431');
+    for(const e of[-11,11]){dot(s+e,G-126,7,'#fff',Math.PI,C);dot(s+e,G-128,3,'#1f3f7a');rect(s+e-8,G-136,16,2,'#7a3b1d')}
+    rect(s-2,G-124,4,4,'#c0392b');rect(s-4,G-119,8,2,'#7a3b1d');
+    for(let i=0;i<9;i++)rect(s-18+i*2,G-146-i*7,36-i*4,6,i%2?'#d99a1e':'#f2c230');
+    shape([[s-11,G-210],[s,G-226],[s+11,G-210]],'#e7b431');
+    for(const side of[-1,1])for(let i=1;i<14;i++){const t=i/14,x=s+side*(8+t*105),y=G-206+t*170+Math.sin(t*Math.PI)*14;rect(x-3,y,6,8,FLAGS[i%5])}
+    /* Dharahara tower */
+    s=620;
+    rect(s-34,G-18,68,18,'#c9b8a0');rect(s-27,G-30,54,12,'#ddd0bb');
+    shape([[s-22,G-30],[s-16,G-214],[s+16,G-214],[s+22,G-30]],'#3a2a3a');
+    shape([[s-20,G-30],[s-14,G-214],[s+14,G-214],[s+20,G-30]],'#fbf9f3');
+    shape([[s+6,G-30],[s+4,G-214],[s+14,G-214],[s+20,G-30]],'#dcd8d0');
+    for(let i=0;i<8;i++){const y=G-52-i*21;rect(s-4,y-9,8,11,'#4b3a35');dot(s,y-9,4,'#4b3a35',Math.PI,C)}
+    rect(s-25,G-221,50,8,'#3a2a3a');for(let i=0;i<9;i++)rect(s-23+i*5.6,G-232,2,11,'#3a2a3a');rect(s-25,G-234,50,3,'#3a2a3a');
+    rect(s-12,G-246,24,25,'#fbf9f3');for(const x of[-8,3])rect(s+x,G-242,5,12,'#4b3a35');
+    rect(s-15,G-250,30,5,'#8e2f2a');dot(s,G-250,13,'#e7b431',Math.PI,C);
+    rect(s-1.5,G-278,3,16,'#d99a1e');dot(s,G-279,4,'#f2c230');
+    /* pagoda temple */
+    s=1070;
+    for(let i=0;i<3;i++)rect(s-66+i*11,G-10*(i+1),132-i*22,10,i%2?'#a8674c':'#bd7a5b');
+    for(let i=0;i<3;i++){
+      const top=G-62-i*50,w=62-i*13;
+      rect(s-w/2,top,w,32,'#8c3f2f');
+      for(let k=-1;k<=1;k++){rect(s+k*w/3.4-4,top+9,8,18,'#3a211b');rect(s+k*w/3.4-5,top+7,10,3,'#d9a441')}
+      const r=58-i*12;
+      shape([[s-r,top+3],[s-r+16,top-8],[s-w/3,top-18],[s+w/3,top-18],[s+r-16,top-8],[s+r,top+3]],'#6b2f26');
+      rect(s-r+4,top+2,r*2-8,3,'#d9a441');
+    }
+    shape([[s-7,G-180],[s,G-202],[s+7,G-180]],'#f2c230');dot(s,G-204,4,'#f2c230');
+    /* monastery */
+    s=1520;
+    rect(s-88,G-91,176,91,'#3a2a3a');rect(s-85,G-88,170,88,'#f1e3c6');rect(s-89,G-100,178,13,'#8e2f2a');
+    for(let i=0;i<22;i++)dot(s-84+i*8,G-93.5,2.2,'#f2c230');
+    rect(s-52,G-132,104,32,'#f6ead0');rect(s-56,G-140,112,9,'#8e2f2a');
+    shape([[s-72,G-138],[s-44,G-160],[s+44,G-160],[s+72,G-138]],'#e7b431');
+    shape([[s-8,G-160],[s,G-178],[s+8,G-160]],'#f2c230');
+    for(const x of[-70,-45,32,57]){rect(s+x,G-70,14,22,'#26303f');rect(s+x-2,G-74,18,5,'#2f6fd0')}
+    for(const x of[-36,-10,16])rect(s+x+2,G-124,16,18,'#7b2b26');
+    rect(s-18,G-58,36,58,'#8e2f2a');rect(s-1,G-58,2,58,'#f2c230');
+    for(const x of[-27,22])rect(s+x,G-62,6,62,'#c0392b');
+    dot(s-12,G-166,5,'#f2c230');dot(s+12,G-166,5,'#f2c230');
+    /* shade one side for depth */
+    
+    /* haze keeps the city behind the play area */
+    c.globalCompositeOperation='source-atop';rect(0,0,CITY_W,CITY_H,'#4d6489'); /* flat silhouette */
+  }
+})();
+let cityTone='';
+function skyline(){
+  const tone=TIMES[tod].city;
+  if(tone!==cityTone){const c=city.getContext('2d');c.save();c.globalCompositeOperation='source-atop';c.fillStyle=tone;c.fillRect(0,0,CITY_W,CITY_H);c.restore();cityTone=tone}
+  const off=(scroll*24)%CITY_W;
+  for(let x=-off;x<W;x+=CITY_W)g.drawImage(city,x,GROUND-CITY_H,CITY_W,CITY_H);
+}
+
+/* ---- grassland with children's games, moving at the pillars' pace ---- */
+const RED='#d8413a',BLUE='#2f6fd0',GREEN='#2f9b5b',ORANGE='#f28c28',PINK='#e4468f',NAVY='#26303f',BROWN='#4a3428';
+function kid(x,low,shirt,dir=1,still=false,i=0,jump=0){child(x,shirt,i%2?BROWN:NAVY,.72,false,i,GROUND+low-jump,dir,still)}
+function tag(x){
+  const a=time*2.6,one=x+Math.cos(a)*48,two=x+Math.cos(a-.9)*48,d1=Math.sin(a)<0?1:-1,d2=Math.sin(a-.9)<0?1:-1;
+  kid(two,34+Math.sin(a-.9)*12,BLUE,d2,false,1);kid(one,34+Math.sin(a)*12,RED,d1,false,2);
+}
+function hideAndSeek(x){
+  // seeker counts at a tree with hands over the eyes while two others hide in the bushes
+  box(x-52,GROUND-18,9,40,'#7a5232');disc(x-48,GROUND-26,20,'#3f8a3a');disc(x-60,GROUND-16,13,'#4f9c46');disc(x-37,GROUND-17,14,'#4f9c46');
+  kid(x-26,26,ORANGE,-1,true,0);
+  line([[x-30,GROUND-1],[x-32,GROUND-5]],'#a96d48',4);
+  const peek=Math.max(0,Math.sin(time*2))*7;
+  for(const [dx,shirt,n] of[[30,PINK,1],[72,GREEN,2]]){
+    kid(x+dx,30,shirt,-1,true,n,n===1?peek:7-peek);
+    disc(x+dx-10,GROUND+24,12,'#3f8a3a');disc(x+dx+10,GROUND+24,12,'#3f8a3a');disc(x+dx,GROUND+19,14,'#4f9c46');
+  }
+}
+function dodgeball(x){
+  const t=(time*.9)%2,f=t<1?t:2-t,bx=x-52+f*104,by=GROUND+8-Math.sin(f*Math.PI)*10;
+  const jump=Math.max(0,1-Math.abs(f-.5)*4)*18;
+  kid(x-64,34,BLUE,1,true,0);kid(x+64,34,GREEN,-1,true,1);kid(x,36,RED,1,false,2,jump);
+  disc(bx,by,6,'#f2c230');line([[bx-6,by],[bx+6,by]],'#a33',1.5);
+}
+function chungi(x){
+  // chungi: a bunch of rubber bands kept in the air with the feet
+  const up=Math.abs(Math.sin(time*4.2)),cx=x+12,cy=GROUND+28-up*30;
+  kid(x-4,36,PINK,1,up>.3,0);
+  if(up<=.3)line([[x-2,GROUND+24],[cx,GROUND+29]],'#8a5638',4);
+  kid(x-44,32,ORANGE,1,true,1);kid(x+50,32,BLUE,-1,true,2);
+  ['#d8413a','#2f9b5b','#f2c230','#2f6fd0','#e4468f'].forEach((c,i)=>line([[cx,cy],[cx+Math.cos(i*1.26+time*3)*6,cy+Math.sin(i*1.26+time*3)*6]],c,2));
+}
+function street(){
+  box(0,GROUND,W,H-GROUND,'#6fb24c');box(0,GROUND,W,9,'#8ccb5a');box(0,GROUND+48,W,H-GROUND-48,'#62a243');
+  for(let i=0;i<22;i++){
+    const x=((i*47-dist)%440+440)%440-40,yy=GROUND+14+(i*29)%52;
+    line([[x-4,yy-6],[x,yy],[x,yy-8]],'#3f7f31',1.5);line([[x,yy],[x+4,yy-6]],'#3f7f31',1.5);
+    if(i%4===0)disc(x+16,yy-2,2.5,i%8?'#fff':'#f2c230');
+  }
+  if(state==='over')return; // only the kite catchers run at game over
+  [tag,hideAndSeek,dodgeball,chungi].forEach((play,i)=>{
+    const x=((250+i*300-dist)%1200+1200)%1200-150;
+    if(x>-100&&x<W+100)play(x);
+  });
+}
+function text(t,x,yy,size,col='#fff'){
+  g.font=`900 ${size}px system-ui,sans-serif`;g.textAlign='center';g.textBaseline='middle';g.lineJoin='round';
+  g.lineWidth=Math.max(3,size/7);g.strokeStyle='#2a1410';
+  g.strokeText(t,x,yy+size/12);g.strokeText(t,x,yy);g.fillStyle=col;g.fillText(t,x,yy);
+}
+function gear(x,yy){
+  g.save();g.translate(x,yy);g.strokeStyle='#fff';g.lineWidth=4;
+  g.beginPath();g.arc(0,0,7,0,C);g.stroke();
+  for(let i=0;i<8;i++){const t=i*C/8;g.beginPath();g.moveTo(Math.cos(t)*8,Math.sin(t)*8);g.lineTo(Math.cos(t)*12,Math.sin(t)*12);g.stroke()}
+  g.restore();
+}
+function draw(){
+  const T0=TIMES[tod],sky=g.createLinearGradient(0,0,0,GROUND);
+  sky.addColorStop(0,T0.sky[0]);sky.addColorStop(1,T0.sky[1]);g.fillStyle=sky;g.fillRect(0,0,W,H);
+  if(T0.stars)for(let i=0;i<60;i++){g.globalAlpha=.55+.45*Math.sin(time*2+i);disc((i*137)%W,(i*89)%360,i%7?1:1.8,'#fff')}
+  g.globalAlpha=1;
+  const [ox,oy,or,oc]=T0.orb;disc(ox,oy,or,oc);
+  if(T0.stars){disc(ox-6,oy-4,4,'#cfd5ee');disc(ox+7,oy+6,5,'#cfd5ee');disc(ox+5,oy-9,2.5,'#cfd5ee')}
+  for(let i=0;i<4;i++){const x=((i*130-scroll*8)%520+520)%520-80,cy=215+(i%2)*55;disc(x+14,cy,11,T0.cloud);disc(x+30,cy-7,16,T0.cloud);disc(x+47,cy,11,T0.cloud);box(x+14,cy,33,11,T0.cloud)}
+  const drop=up()?alt:0; // how far the ground has sunk below the climbing kite
+  g.save();g.translate(0,drop*.15);
+  mountains(scroll*6,GROUND,285,200,T0.peak,T0.snow);
+  mountains(scroll*12,GROUND,170,150,T0.hill);
+  g.restore();
+  g.save();g.translate(0,drop*.3);skyline();if(drop)box(0,GROUND,W,H,T0.city);g.restore();
+  if(up()){
+    // clouds sweep past to show the climb
+    for(let i=0;i<4;i++)if(alt>0){const cx=40+(i*97)%280,cy=((alt*.6+i*190)%760)-60;g.globalAlpha=.5;disc(cx,cy,12,T0.cloud);disc(cx+17,cy-6,17,T0.cloud);disc(cx+36,cy,12,T0.cloud);g.globalAlpha=1}
+    g.save();g.translate(0,drop);street();launcher();if(T0.shade)box(0,GROUND,W,H,T0.shade);g.restore();
+    walls(T0.shade);obstacles(T0.shade);g.save();g.translate(0,drop);children();g.restore();
+  }else{
+    for(const p of pillars){pillar(p.x,0,p.top,true);pillar(p.x,p.top+p.gap,GROUND,false)}
+    street();
+    children();
+    if(T0.shade){
+      for(const p of pillars){box(p.x-4,0,PW+8,p.top,T0.shade);box(p.x-4,p.top+p.gap,PW+8,GROUND-p.top-p.gap,T0.shade)}
+      box(0,GROUND,W,H-GROUND,T0.shade);
+    }
+  }
+  kite();
+  
+  if(state!=='play'&&state!=='launch')gear(W-32,30);
+  if(player&&state==='ready')text(player,W/2,up()?440:485,18,'#ffd023');
+  if(state==='launch'||state==='play'||state==='paused')text(score,W/2,70,48);
+  if(state==='paused')text(desktop?'Paused: press space':'Paused: tap to resume',W/2,300,22);
+  if(state==='ready'){
+    text('CHANGA',W/2,138,62,'#ffd023');text('CHAITT',W/2,192,62,'#ffd023');
+    for(const [label,x,m] of[['Side',60,'side'],['Climb',184,'up']]){
+      g.fillStyle=mode===m?'#ffd023':'rgba(15,28,48,.7)';g.beginPath();g.roundRect?g.roundRect(x,228,116,32,10):g.rect(x,228,116,32);g.fill();
+      g.font='800 17px system-ui,sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillStyle=mode===m?'#2a1410':'#fff';g.fillText(label,x+58,245);
+    }
+    text(desktop?(up()?'Press space to launch':'Press space to fly'):up()?'Tap to launch':'Tap to fly',W/2,up()?350:380,24);
+    text(up()?(desktop?'Each press switches direction':'Each tap switches direction'):'Fly over Kathmandu',W/2,up()?380:412,16,'#fff',600);
+    if(topScore())text('Best: '+topScore(),W/2,up()?410:452,18);
+  }
+  if(state==='over'){
+    g.fillStyle='rgba(15,28,48,.82)';g.beginPath();g.roundRect?g.roundRect(60,200,240,200,18):g.rect(60,200,240,200);g.fill();
+    text('CHANGA CHAIT!!',W/2,240,22,'#ffd023');
+    if(player)text(player,W/2,266,13);
+    text('Score: '+score,W/2,292,24);text('Best: '+topScore(),W/2,326,20);
+    if(time-overAt>1.8)text(desktop?'Space to try again':'Tap to try again',W/2,372,18);
+  }
+}
+let prev=performance.now();
+function loop(now){
+  const dt=Math.max(0,Math.min((now-prev)/1000,.033));prev=now;update(dt);if(state!=='paused')swayTail(dt);draw();requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
